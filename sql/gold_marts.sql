@@ -1,0 +1,94 @@
+/*
+  gold_marts.sql — Materialized views / marts for dashboards and reports
+
+  Actions performed:
+  - Creates views that surface latest country KPIs, global daily trends, global KPIs, and country peak metrics.
+  - `MART_COUNTRY_LATEST` selects the most recent row per location for KPI cards and top-N lists.
+  - `MART_GLOBAL_DAILY` and `MART_GLOBAL_KPIS` provide aggregated global trend and KPI summaries.
+  - `MART_COUNTRY_PEAKS` computes peak 7-day averages for cases and deaths per country.
+
+  Notes:
+  - These are read-optimized logical marts built from `GOLD_COVID_DAILY`.
+  - Ensure `GOLD_COVID_DAILY` is refreshed before materializing these views for up-to-date dashboards.
+*/
+
+--KPI Cards, Top 10, Country Ranking
+CREATE OR REPLACE VIEW MART_COUNTRY_LATEST AS
+WITH latest AS (
+  SELECT
+    LOCATION,
+    MAX(REPORT_DATE) AS MAX_DATE
+  FROM GOLD_COVID_DAILY
+  GROUP BY LOCATION
+)
+SELECT
+  g.CONTINENT,
+  g.LOCATION,
+  g.REPORT_DATE,
+  g.POPULATION,
+
+  g.TOTAL_CASES,
+  g.TOTAL_DEATHS,
+  g.CASE_FATALITY_PCT,
+
+  g.TOTAL_VACCINATIONS,
+  g.PEOPLE_VACCINATED,
+  g.PEOPLE_FULLY_VACCINATED,
+  g.ROLLING_VAX_PCT_POP
+FROM GOLD_COVID_DAILY g
+JOIN latest l
+  ON g.LOCATION = l.LOCATION
+ AND g.REPORT_DATE = l.MAX_DATE;
+
+ SELECT * FROM MART_COUNTRY_LATEST ORDER BY TOTAL_CASES DESC LIMIT 10;
+
+--Global trend charts
+CREATE OR REPLACE VIEW MART_GLOBAL_DAILY AS
+WITH global_daily AS (
+  SELECT
+    REPORT_DATE,
+    SUM(NEW_CASES)  AS GLOBAL_NEW_CASES,
+    SUM(NEW_DEATHS) AS GLOBAL_NEW_DEATHS
+  FROM GOLD_COVID_DAILY
+  GROUP BY REPORT_DATE
+)
+SELECT
+  REPORT_DATE,
+  GLOBAL_NEW_CASES,
+  GLOBAL_NEW_DEATHS,
+
+  AVG(GLOBAL_NEW_CASES) OVER (
+    ORDER BY REPORT_DATE
+    ROWS BETWEEN 6 PRECEDING AND CURRENT ROW
+  ) AS GLOBAL_NEW_CASES_7D_AVG,
+
+  AVG(GLOBAL_NEW_DEATHS) OVER (
+    ORDER BY REPORT_DATE
+    ROWS BETWEEN 6 PRECEDING AND CURRENT ROW
+  ) AS GLOBAL_NEW_DEATHS_7D_AVG
+FROM global_daily;
+
+
+--KPI Global total
+CREATE OR REPLACE VIEW MART_GLOBAL_KPIS AS
+SELECT
+  SUM(TOTAL_CASES) AS TOTAL_CASES_LATEST_SUM,
+  SUM(TOTAL_DEATHS) AS TOTAL_DEATHS_LATEST_SUM,
+  (SUM(TOTAL_DEATHS) / NULLIF(SUM(TOTAL_CASES), 0)) * 100 AS CFR_LATEST_PCT,
+
+  SUM(TOTAL_VACCINATIONS) AS TOTAL_VACCINATIONS_LATEST_SUM,
+
+  -- optional: average of country vax coverage (not population-weighted)
+  AVG(ROLLING_VAX_PCT_POP) AS AVG_VAX_PCT_POP_LATEST
+FROM MART_COUNTRY_LATEST;
+
+
+--PEAK WAVE for bar chart and comparision
+CREATE OR REPLACE VIEW MART_COUNTRY_PEAKS AS
+SELECT
+  CONTINENT,
+  LOCATION,
+  MAX(NEW_CASES_7D_AVG)  AS PEAK_NEW_CASES_7D_AVG,
+  MAX(NEW_DEATHS_7D_AVG) AS PEAK_NEW_DEATHS_7D_AVG
+FROM GOLD_COVID_DAILY
+GROUP BY CONTINENT, LOCATION;
